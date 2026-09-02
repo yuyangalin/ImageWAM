@@ -748,12 +748,15 @@ class ImageWAM(torch.nn.Module):
         ids = ids.to(self.device)
         mask = mask.to(self.device, dtype=torch.bool)
         prompt_emb = self.text_encoder(ids, mask)
-        # FIXME: original implementation's zero padding is visible in cross-attn.
-        seq_lens = mask.gt(0).sum(dim=1).long()
-        for i, v in enumerate(seq_lens):
-            prompt_emb[i, v:] = 0
-        mask = torch.ones_like(mask)
-        return prompt_emb.to(device=self.device), mask
+        # Keep padding out of cross-attention.  The previous implementation
+        # zeroed only a right-padded suffix and then replaced the tokenizer
+        # mask with all ones, which made those zero vectors valid keys.  This
+        # is especially harmful for batched prompts with different lengths:
+        # attention normalization still allocates probability mass to the
+        # padded positions and changes the conditioning signal.
+        prompt_mask = mask.to(dtype=torch.bool)
+        prompt_emb = prompt_emb.masked_fill(~prompt_mask.unsqueeze(-1), 0)
+        return prompt_emb.to(device=self.device), prompt_mask
 
     @staticmethod
     def _scheduler_timestep_to_unit(timestep: torch.Tensor, scheduler) -> torch.Tensor:
