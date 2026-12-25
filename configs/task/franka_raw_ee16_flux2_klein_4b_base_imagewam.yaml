@@ -1,0 +1,47 @@
+# @package _global_
+
+defaults:
+  - override /data: franka_raw_ee16_flux2
+  - override /model: imagewam_flux2_klein_4b_base
+  - _self_
+
+data:
+  train:
+    require_text_cache: false
+    qwen_text_cache_dir: ${oc.env:FRANKA_QWEN_CACHE,./data/franka_raw/flux2_qwen3_cache_4b}
+    qwen_context_len: 128
+    qwen_text_cache_format: qwen3_flux2
+  val:
+    require_text_cache: false
+    qwen_text_cache_dir: ${data.train.qwen_text_cache_dir}
+    qwen_context_len: ${data.train.qwen_context_len}
+    qwen_text_cache_format: ${data.train.qwen_text_cache_format}
+
+batch_size: 8
+num_workers: 16
+prefetch_factor: 2
+persistent_workers: true
+keep_latest_state_only: true
+
+lr_scheduler_type: cosine
+learning_rate: 5e-5
+num_epochs: 10
+max_steps: null
+log_every: 10
+save_every: 2500
+eval_every: 100
+eval_num_samples: 16
+
+gradient_accumulation_steps: 1
+weight_decay: 1e-2
+mixed_precision: bf16
+resume: null
+
+model:
+  qwen_context_len: ${data.train.qwen_context_len}
+  proprio_dim: ${data.train.processor.proprio_output_dim}
+
+wandb:
+  enabled: true
+  project: imagewam
+  name: franka_raw_ee16_flux2_klein_4b_base_imagewam

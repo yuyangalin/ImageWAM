@@ -97,11 +97,13 @@ def _collect_dataset_settings(data_cfg: DictConfig) -> tuple[list[str], list[Pat
         if cache_path not in cache_dirs:
             cache_dirs.append(cache_path)
         context_lens.add(int(node.get("qwen_context_len", 512)))
-        for ds in raw_dirs:
-            ds_str = str(ds)
-            if ds_str not in dataset_dirs:
-                dataset_dirs.append(ds_str)
-        for prompt in _configured_prompts(node):
+        node_prompts = _configured_prompts(node)
+        if not node_prompts:
+            for ds in raw_dirs:
+                ds_str = str(ds)
+                if ds_str not in dataset_dirs:
+                    dataset_dirs.append(ds_str)
+        for prompt in node_prompts:
             if prompt not in seen_prompts:
                 seen_prompts.add(prompt)
                 config_prompts.append(prompt)

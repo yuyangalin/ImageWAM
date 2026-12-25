@@ -52,7 +52,7 @@ We recommend starting with **FLUX.2 ImageWAM**. It provides 4B and 9B variants b
 - [ ] Planned release or project milestone.
 -->
 - [x] Release RoboTwin C2R checkpoint fine-tuned from pretrained ckpt.
-- [ ] Release a sample code on training and evaluating on real-world robots.
+- [x] Release a sample code on training and evaluating on real-world robots.
 - [ ] Release results & checkpoints on more benchmarks.
 
 All commands below are assumed to run from the repository root.
@@ -78,7 +78,7 @@ All commands below are assumed to run from the repository root.
 ImageWAM/
 ├── configs/                  # Model, data, task, and benchmark configs
 ├── docs/                     # More detailed setup, data, model, and dependency notes
-├── experiments/              # LIBERO / RoboTwin evaluation managers
+├── experiments/              # LIBERO / RoboTwin evaluation managers and real-world Franka sample code
 ├── scripts/
 │   ├── flux2/                # FLUX.2 ImageWAM training and evaluation entrypoints
 │   ├── omnigen2/             # OmniGen2 ImageWAM training and evaluation entrypoints
@@ -343,6 +343,17 @@ Here, `ee16` names the 16D pretrain checkpoint layout. RoboTwin's original
 14D joint/action representation is padded with two masked dimensions; it is
 not converted into end-effector poses.
 
+Real-world Franka fine-tuning (16D EE layout, see `experiments/real_franka/README.md` for dataset format and deployment details):
+
+```bash
+export FRANKA_RAW_DATASET_DIR=/path/to/franka_raw_episodes
+export PRETRAIN_CHECKPOINT=/path/to/imagewam-interndata-a1-ee/checkpoint.pt
+
+GPU_PER_NODE=8 \
+PRECOMPUTE_QWEN3_CACHE=true \
+bash scripts/flux2/run_train_flux2_franka_raw_ee16.sh
+```
+
 Common FLUX.2 overrides:
 
 ```bash
@@ -461,6 +472,8 @@ NUM_GPUS=8 bash scripts/flux2/run_eval_flux2_robotwin_ee16.sh
 ```
 
 RoboTwin evaluation enables `EVALUATION.skip_get_obs_within_replan=true` by default to speed up evaluation. If you need to save fully rendered videos, set `SKIP_GET_OBS_WITHIN_REPLAN=false`.
+
+Real-world Franka deployment: see [`experiments/real_franka/README.md`](./experiments/real_franka/README.md) for hardware setup and `experiments/real_franka/deploy_imagewam.py` usage (including `--dry-run`).
 
 ### OmniGen2
 
