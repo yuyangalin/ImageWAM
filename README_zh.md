@@ -54,7 +54,7 @@ ImageWAM 是一组基于图像编辑模型基座的 world action model。本仓�
 ImageWAM/
 ├── configs/                  # 模型、数据、任务和 benchmark 配置
 ├── docs/                     # 更详细的安装、数据、模型和依赖说明
-├── experiments/              # LIBERO / RoboTwin 评测 manager
+├── experiments/              # LIBERO / RoboTwin 评测 manager 与 Franka 真机示例代码
 ├── scripts/
 │   ├── flux2/                # FLUX.2 ImageWAM 训练与评测入口
 │   ├── omnigen2/             # OmniGen2 ImageWAM 训练与评测入口
@@ -317,6 +317,17 @@ bash scripts/flux2/run_finetune_flux2_klein_robotwin_ee16.sh
 这里的 `ee16` 表示预训练 checkpoint 使用的 16D 布局。RoboTwin 原始
 14D 关节/动作向量只会插入两个被 mask 的维度，并不会转换为末端位姿。
 
+Franka 真机微调（16D EE 布局，数据格式与真机部署详情见 `experiments/real_franka/README.md`）：
+
+```bash
+export FRANKA_RAW_DATASET_DIR=/path/to/franka_raw_episodes
+export PRETRAIN_CHECKPOINT=/path/to/imagewam-interndata-a1-ee/checkpoint.pt
+
+GPU_PER_NODE=8 \
+PRECOMPUTE_QWEN3_CACHE=true \
+bash scripts/flux2/run_train_flux2_franka_raw_ee16.sh
+```
+
 常用 FLUX.2 覆盖项：
 
 ```bash
@@ -435,6 +446,8 @@ NUM_GPUS=8 bash scripts/flux2/run_eval_flux2_robotwin_ee16.sh
 ```
 
 RoboTwin 评测默认开启 `EVALUATION.skip_get_obs_within_replan=true` 以加速评测。如果需要保存完整渲染视频，可以设置 `SKIP_GET_OBS_WITHIN_REPLAN=false`。
+
+Franka 真机部署：详见 [`experiments/real_franka/README.md`](./experiments/real_franka/README.md) 中的硬件依赖与 `experiments/real_franka/deploy_imagewam.py`（支持 `--dry-run`）使用说明。
 
 ### OmniGen2
 

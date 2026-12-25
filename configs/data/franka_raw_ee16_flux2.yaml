@@ -1,0 +1,168 @@
+train:
+  _target_: imagewam.datasets.franka.franka_raw_video_dataset.FrankaRawRobotVideoDataset
+  dataset_dirs:
+    - ${oc.env:FRANKA_RAW_DATASET_DIR,./data/franka_raw}
+  shape_meta:
+    images:
+      - key: cam_left_wrist
+        raw_shape: [3, 480, 640]
+        shape: [3, 240, 320]
+      - key: cam_high
+        raw_shape: [3, 480, 640]
+        shape: [3, 240, 320]
+      # Reserved for an optional third camera. Enable after first-pass 2-camera training.
+      # - key: cam_floor
+      #   raw_shape: [3, 480, 640]
+      #   shape: [3, 192, 256]
+    action:
+      - key: default
+        raw_shape: 16
+        shape: 16
+    state:
+      - key: default
+        raw_shape: 16
+        shape: 16
+
+  # Update these filenames to match the recorded RealSense camera serials in your dataset.
+  camera_files:
+    cam_left_wrist: ${oc.env:FRANKA_WRIST_CAMERA_FILE,327122073870_color.avi}
+    cam_high: ${oc.env:FRANKA_HIGH_CAMERA_FILE,313522071111_color.avi}
+    # cam_floor: ${oc.env:FRANKA_FLOOR_CAMERA_FILE,327122073122_color.avi}
+
+  num_frames: 33
+  global_sample_stride: 2
+  sample_index_stride: 2
+  action_video_freq_ratio: 1
+  endpoint_frames_only: true
+  video_size: [240, 640]
+  camera_key: null
+  concat_multi_camera: horizontal
+  video_resize_longest_side: 320
+
+  val_set_proportion: 0.01
+  is_training_set: true
+  seed: 42
+  pretrained_norm_stats: null
+  skip_padding_as_possible: false
+  max_padding_retry: 3
+  allow_random_getitem_fallback: true
+
+  filter_idle: true
+  trans_eps: 5.0e-4
+  rot_eps: 1.0e-3
+  gripper_eps: 1.0e-6
+  min_idle_len: 10
+  min_nonidle_len: 1
+  keep_terminal_idle: true
+  cache_pkl_in_memory: true
+  meta_cache_path: ./dataset_meta/franka_raw_ee16_flux2_meta.json
+  rebuild_meta_cache: false
+  video_augmentation:
+    _target_: imagewam.datasets.lerobot.transforms.image.VideoAugmentation
+    p: 0.5
+    augment_types: [corrupt_only, color_only, both]
+    color_jitter:
+      brightness: 0.2
+      contrast: 0.2
+      saturation: 0.2
+      hue: 0.03
+    gamma:
+      range: [0.9, 1.1]
+    gaussian_noise:
+      std: 0.01
+    random_resized_crop:
+      scale: [0.95, 1.0]
+      ratio: preserve
+    rotate:
+      degrees: 5.0
+      fill: mean
+
+  override_instruction: ${oc.env:FRANKA_OVERRIDE_INSTRUCTION,"Pick up the object and place it in the target area."}
+  require_text_cache: false
+  text_embedding_cache_dir: null
+  context_len: 128
+  qwen_text_cache_dir: ${oc.env:FRANKA_QWEN_CACHE,./data/franka_raw/flux2_qwen3_cache_4b}
+  qwen_context_len: 128
+  qwen_text_cache_format: qwen3_flux2
+
+  processor:
+    _target_: imagewam.datasets.lerobot.processors.imagewam_processor.ImageWAMProcessor
+    shape_meta: ${data.train.shape_meta}
+    num_obs_steps: ${data.train.num_frames}
+    image_obs_steps: 2
+    num_output_cameras: 2
+    action_output_dim: 16
+    proprio_output_dim: 16
+    action_state_transforms: null
+    use_stepwise_action_norm: false
+    norm_default_mode: q01/q99
+    norm_exception_mode: null
+    action_state_merger:
+      _target_: imagewam.datasets.lerobot.transforms.action_state_merger.ConcatLeftAlign
+    train_transforms:
+      - _target_: imagewam.datasets.lerobot.transforms.image.ToTensor
+      - _target_: imagewam.datasets.lerobot.transforms.image.ResizeLongestSide
+        size: 320
+    val_transforms:
+      - _target_: imagewam.datasets.lerobot.transforms.image.ToTensor
+      - _target_: imagewam.datasets.lerobot.transforms.image.ResizeLongestSide
+        size: 320
+
+val:
+  _target_: imagewam.datasets.franka.franka_raw_video_dataset.FrankaRawRobotVideoDataset
+  dataset_dirs: ${data.train.dataset_dirs}
+  shape_meta: ${data.train.shape_meta}
+  camera_files: ${data.train.camera_files}
+  num_frames: ${data.train.num_frames}
+  global_sample_stride: ${data.train.global_sample_stride}
+  sample_index_stride: ${data.train.sample_index_stride}
+  action_video_freq_ratio: ${data.train.action_video_freq_ratio}
+  endpoint_frames_only: ${data.train.endpoint_frames_only}
+  video_size: ${data.train.video_size}
+  camera_key: null
+  concat_multi_camera: ${data.train.concat_multi_camera}
+  video_resize_longest_side: ${data.train.video_resize_longest_side}
+
+  val_set_proportion: ${data.train.val_set_proportion}
+  is_training_set: false
+  seed: ${data.train.seed}
+  pretrained_norm_stats: ${data.train.pretrained_norm_stats}
+  skip_padding_as_possible: false
+  max_padding_retry: ${data.train.max_padding_retry}
+  allow_random_getitem_fallback: ${data.train.allow_random_getitem_fallback}
+
+  filter_idle: ${data.train.filter_idle}
+  trans_eps: ${data.train.trans_eps}
+  rot_eps: ${data.train.rot_eps}
+  gripper_eps: ${data.train.gripper_eps}
+  min_idle_len: ${data.train.min_idle_len}
+  min_nonidle_len: ${data.train.min_nonidle_len}
+  keep_terminal_idle: ${data.train.keep_terminal_idle}
+  cache_pkl_in_memory: ${data.train.cache_pkl_in_memory}
+  meta_cache_path: ${data.train.meta_cache_path}
+  rebuild_meta_cache: ${data.train.rebuild_meta_cache}
+  video_augmentation: null
+
+  override_instruction: ${data.train.override_instruction}
+  require_text_cache: ${data.train.require_text_cache}
+  text_embedding_cache_dir: ${data.train.text_embedding_cache_dir}
+  context_len: ${data.train.context_len}
+  qwen_text_cache_dir: ${data.train.qwen_text_cache_dir}
+  qwen_context_len: ${data.train.qwen_context_len}
+  qwen_text_cache_format: ${data.train.qwen_text_cache_format}
+
+  processor:
+    _target_: imagewam.datasets.lerobot.processors.imagewam_processor.ImageWAMProcessor
+    shape_meta: ${data.train.shape_meta}
+    num_obs_steps: ${data.train.num_frames}
+    image_obs_steps: ${data.train.processor.image_obs_steps}
+    num_output_cameras: ${data.train.processor.num_output_cameras}
+    action_output_dim: ${data.train.processor.action_output_dim}
+    proprio_output_dim: ${data.train.processor.proprio_output_dim}
+    action_state_transforms: ${data.train.processor.action_state_transforms}
+    use_stepwise_action_norm: ${data.train.processor.use_stepwise_action_norm}
+    norm_default_mode: ${data.train.processor.norm_default_mode}
+    norm_exception_mode: ${data.train.processor.norm_exception_mode}
+    action_state_merger: ${data.train.processor.action_state_merger}
+    train_transforms: ${data.train.processor.train_transforms}
+    val_transforms: ${data.train.processor.val_transforms}

@@ -73,6 +73,44 @@ class LetterboxResize(nn.Module):
         )
 
 
+class ResizeLongestSide(nn.Module):
+    """Aspect-preserving resize so the longest spatial side equals ``size``."""
+
+    def __init__(self, size: int, interpolation: str = "bilinear"):
+        super().__init__()
+        self.size = int(size)
+        if self.size <= 0:
+            raise ValueError(f"`size` must be positive, got {size}")
+        interpolation = str(interpolation).lower()
+        modes = {
+            "nearest": F.InterpolationMode.NEAREST,
+            "bilinear": F.InterpolationMode.BILINEAR,
+            "bicubic": F.InterpolationMode.BICUBIC,
+        }
+        if interpolation not in modes:
+            raise ValueError(
+                f"Unsupported interpolation={interpolation!r}; "
+                f"expected one of {sorted(modes)}."
+            )
+        self.interpolation = modes[interpolation]
+
+    def forward(self, x: torch.Tensor):
+        if x.ndim not in {3, 4}:
+            raise ValueError(f"`ResizeLongestSide` expects [C,H,W] or [T,C,H,W], got {tuple(x.shape)}")
+        height, width = int(x.shape[-2]), int(x.shape[-1])
+        if height <= 0 or width <= 0:
+            raise ValueError(f"Invalid image size: {(height, width)}")
+        scale = self.size / max(height, width)
+        resized_h = max(1, int(round(height * scale)))
+        resized_w = max(1, int(round(width * scale)))
+        return F.resize(
+            x,
+            size=[resized_h, resized_w],
+            interpolation=self.interpolation,
+            antialias=True,
+        )
+
+
 class VideoAugmentation(nn.Module):
     """Weak train-time augmentation for a camera clip in float [0, 1].
 
