@@ -45,6 +45,9 @@ class ImageWAM(torch.nn.Module):
         omnigen2_online_text_cache_compatible: bool = False,
         qwen_context_len: int = 128,
         pack_proprio_after_text: bool = False,
+        flux2_action_condition_on_noisy_future: bool = False,
+        flux2_action_condition_sigma: float = 0.6,
+        flux2_action_video_denoise_steps: int = 1,
     ):
         super().__init__()
         self.video_expert = video_expert
@@ -95,6 +98,19 @@ class ImageWAM(torch.nn.Module):
         self.omnigen2_online_text_cache_compatible = bool(omnigen2_online_text_cache_compatible)
         self.qwen_context_len = int(qwen_context_len)
         self.pack_proprio_after_text = bool(pack_proprio_after_text)
+        self.flux2_action_condition_on_noisy_future = bool(flux2_action_condition_on_noisy_future)
+        self.flux2_action_condition_sigma = float(flux2_action_condition_sigma)
+        self.flux2_action_video_denoise_steps = int(flux2_action_video_denoise_steps)
+        if not 0.0 <= self.flux2_action_condition_sigma <= 1.0:
+            raise ValueError(
+                "`flux2_action_condition_sigma` must be in [0, 1], "
+                f"got {self.flux2_action_condition_sigma}."
+            )
+        if self.flux2_action_video_denoise_steps < 1:
+            raise ValueError(
+                "`flux2_action_video_denoise_steps` must be >= 1, "
+                f"got {self.flux2_action_video_denoise_steps}."
+            )
 
         self.to(self.device)
 
@@ -442,6 +458,9 @@ class ImageWAM(torch.nn.Module):
         flux2_lora_config: Optional[dict[str, Any]] = None,
         qwen3_model_spec: str | None = None,
         qwen_context_len: int = 512,
+        flux2_action_condition_on_noisy_future: bool = False,
+        flux2_action_condition_sigma: float = 0.6,
+        flux2_action_video_denoise_steps: int = 1,
     ):
         from safetensors.torch import load_file as load_sft
 
@@ -506,6 +525,13 @@ class ImageWAM(torch.nn.Module):
             "num_layers_single": int(video_expert.single_layers),
         }
         action_cfg.setdefault("hidden_dim", 1024)
+        if bool(action_cfg.get("image_timestep_conditioning", False)) and not bool(
+            flux2_action_condition_on_noisy_future
+        ):
+            raise ValueError(
+                "`action_dit_config.image_timestep_conditioning=true` requires "
+                "`flux2_action_condition_on_noisy_future=true`."
+            )
         for key_name, expected_value in expected_action_shape.items():
             if key_name in action_cfg and int(action_cfg[key_name]) != int(expected_value):
                 logger.warning(
@@ -571,6 +597,9 @@ class ImageWAM(torch.nn.Module):
             stack="flux2",
             qwen_context_len=int(qwen_context_len),
             pack_proprio_after_text=bool(pack_proprio_after_text),
+            flux2_action_condition_on_noisy_future=bool(flux2_action_condition_on_noisy_future),
+            flux2_action_condition_sigma=float(flux2_action_condition_sigma),
+            flux2_action_video_denoise_steps=int(flux2_action_video_denoise_steps),
         )
         model.model_paths = {
             "flux2": flux2_model_path,
@@ -2078,6 +2107,7 @@ class ImageWAM(torch.nn.Module):
         action_len: int,
         device: torch.device,
         text_attention_mask: torch.Tensor | None = None,
+        action_can_attend_target: bool = False,
     ) -> dict[str, torch.Tensor]:
         t0 = 0
         r0 = txt_len
@@ -2090,8 +2120,9 @@ class ImageWAM(torch.nn.Module):
         mask[:, r0:x0, t0:x0] = True
         # Target/noisy image uses stable prefix and target self-context.
         mask[:, x0:a0, t0:a0] = True
-        # Action uses stable prefix and action self-context, not target/noisy image.
-        mask[:, a0:total, t0:x0] = True
+        # Action can optionally read the noisy target image. The target still
+        # cannot attend action, preserving prefix-cache equivalence at inference.
+        mask[:, a0:total, t0:(a0 if action_can_attend_target else x0)] = True
         mask[:, a0:total, a0:total] = True
         if text_attention_mask is not None:
             if text_attention_mask.ndim != 2 or tuple(text_attention_mask.shape) != (batch_size, txt_len):
@@ -2425,9 +2456,12 @@ class ImageWAM(torch.nn.Module):
         noisy_action = self.train_action_scheduler.add_noise(action, noise_action, timestep_action)
         target_action = self.train_action_scheduler.training_target(action, noise_action, timestep_action)
 
+        timestep_video_unit = self._scheduler_timestep_to_unit(
+            timestep_video, self.train_video_scheduler
+        )
         video_pre = self.video_expert.pre_dit(
             x=noisy_latent,
-            timestep=self._scheduler_timestep_to_unit(timestep_video, self.train_video_scheduler),
+            timestep=timestep_video_unit,
             context=inputs["text_hidden_states"],
             context_mask=inputs["text_attention_mask"],
             ref_image_hidden_states=inputs["ref_image_latents"],
@@ -2437,6 +2471,9 @@ class ImageWAM(torch.nn.Module):
         action_pre = self.action_expert.pre_dit(
             action_tokens=noisy_action,
             timestep=self._scheduler_timestep_to_unit(timestep_action, self.train_action_scheduler),
+            image_timestep=(
+                timestep_video_unit if self.flux2_action_condition_on_noisy_future else None
+            ),
         )
         attention_mask = self._build_mot_attention_mask_flux2(
             batch_size=batch_size,
@@ -2446,6 +2483,7 @@ class ImageWAM(torch.nn.Module):
             action_len=int(action_pre["tokens"].shape[1]),
             device=noisy_latent.device,
             text_attention_mask=video_pre["text_mask"],
+            action_can_attend_target=self.flux2_action_condition_on_noisy_future,
         )
         tokens_out = self.mot(
             embeds_all={"video": video_pre["tokens"], "action": action_pre["tokens"]},
@@ -3071,6 +3109,8 @@ class ImageWAM(torch.nn.Module):
         rand_device: str = "cpu",
         tiled: bool = False,
         profile_infer_timing: bool = False,
+        image_condition_sigma: Optional[float] = None,
+        video_denoise_steps: Optional[int] = None,
     ) -> dict[str, Any]:
         if self.stack == "dim":
             return self.infer_action_dim(
@@ -3097,6 +3137,8 @@ class ImageWAM(torch.nn.Module):
                 sigma_shift=sigma_shift,
                 seed=seed,
                 rand_device=rand_device,
+                image_condition_sigma=image_condition_sigma,
+                video_denoise_steps=video_denoise_steps,
             )
         if self.stack == "ovis_u1":
             return self.infer_action_ovis_u1(
@@ -3524,8 +3566,25 @@ class ImageWAM(torch.nn.Module):
         sigma_shift: Optional[float] = None,
         seed: Optional[int] = None,
         rand_device: str = "cpu",
+        image_condition_sigma: Optional[float] = None,
+        video_denoise_steps: Optional[int] = None,
     ) -> dict[str, Any]:
         self.eval()
+        if self.flux2_action_condition_on_noisy_future:
+            return self._infer_action_flux2_with_noisy_future(
+                prompt=prompt,
+                input_image=input_image,
+                action_horizon=action_horizon,
+                proprio=proprio,
+                context=context,
+                context_mask=context_mask,
+                num_inference_steps=num_inference_steps,
+                sigma_shift=sigma_shift,
+                seed=seed,
+                rand_device=rand_device,
+                image_condition_sigma=image_condition_sigma,
+                video_denoise_steps=video_denoise_steps,
+            )
         if input_image.ndim == 3:
             input_image = input_image.unsqueeze(0)
         if input_image.ndim != 4 or input_image.shape[0] != 1 or input_image.shape[1] != 3:
@@ -3626,6 +3685,209 @@ class ImageWAM(torch.nn.Module):
             )
             pred_action = self.action_expert.post_dit(action_tokens, action_pre)
             latents_action = self.infer_action_scheduler.step(pred_action, step_delta_action, latents_action)
+
+        return {"action": latents_action[0].detach().to(device="cpu", dtype=torch.float32)}
+
+    @torch.no_grad()
+    def _infer_action_flux2_with_noisy_future(
+        self,
+        prompt: Optional[str],
+        input_image: torch.Tensor,
+        action_horizon: int,
+        proprio: Optional[torch.Tensor],
+        context: Optional[torch.Tensor],
+        context_mask: Optional[torch.Tensor],
+        num_inference_steps: int,
+        sigma_shift: Optional[float],
+        seed: Optional[int],
+        rand_device: str,
+        image_condition_sigma: Optional[float],
+        video_denoise_steps: Optional[int],
+    ) -> dict[str, Any]:
+        """Denoise a future image to a selected noise level, then cache it for actions."""
+        self.eval()
+        if input_image.ndim == 3:
+            input_image = input_image.unsqueeze(0)
+        if input_image.ndim != 4 or input_image.shape[0] != 1 or input_image.shape[1] != 3:
+            raise ValueError(f"`input_image` must be [1,3,H,W] or [3,H,W], got {tuple(input_image.shape)}")
+        _, _, height, width = input_image.shape
+        if height % 16 != 0 or width % 16 != 0:
+            raise ValueError(f"FLUX.2 image spatial dims must be multiples of 16, got HxW=({height},{width})")
+
+        condition_sigma = float(
+            self.flux2_action_condition_sigma
+            if image_condition_sigma is None
+            else image_condition_sigma
+        )
+        if not 0.0 <= condition_sigma <= 1.0:
+            raise ValueError(
+                "`image_condition_sigma` must be in [0, 1], "
+                f"got {condition_sigma}."
+            )
+        num_video_steps = int(
+            self.flux2_action_video_denoise_steps
+            if video_denoise_steps is None
+            else video_denoise_steps
+        )
+        if num_video_steps < 1:
+            raise ValueError(f"`video_denoise_steps` must be >= 1, got {num_video_steps}.")
+
+        text_hidden, text_mask = self._prepare_flux2_infer_text(prompt, context, context_mask)
+        if self.proprio_encoder is not None or proprio is not None:
+            text_hidden, text_mask = self._append_proprio_to_context_if_enabled(
+                context=text_hidden,
+                context_mask=text_mask,
+                proprio=proprio,
+                source="FLUX.2 noisy-future action inference",
+            )
+        input_image = input_image.to(device=self.device, dtype=self.torch_dtype)
+        ref_tokens, ref_img_ids = self._encode_flux2_image_tokens(input_image, time_value=10.0)
+        batch_size = int(ref_tokens.shape[0])
+        target_img_ids = self.video_expert.build_img_ids(
+            batch_size=batch_size,
+            token_height=int(height) // 16,
+            token_width=int(width) // 16,
+            time_value=0.0,
+            device=self.device,
+            dtype=self.torch_dtype,
+        )
+
+        video_generator = None if seed is None else torch.Generator(device=rand_device).manual_seed(seed)
+        action_generator = None if seed is None else torch.Generator(device=rand_device).manual_seed(seed)
+        latents_video = torch.randn(
+            ref_tokens.shape,
+            generator=video_generator,
+            device=rand_device,
+            dtype=torch.float32,
+        ).to(device=self.device, dtype=self.torch_dtype)
+        latents_action = torch.randn(
+            (batch_size, action_horizon, self.action_expert.action_dim),
+            generator=action_generator,
+            device=rand_device,
+            dtype=torch.float32,
+        ).to(device=self.device, dtype=self.torch_dtype)
+
+        # Integrate directly in the scheduler's sigma domain. With the default
+        # one step and sigma=0.6 this is the desired noise -> selected-noise Euler step.
+        if condition_sigma < 1.0:
+            video_delta = (condition_sigma - 1.0) / float(num_video_steps)
+            for step_idx in range(num_video_steps):
+                current_sigma = 1.0 + float(step_idx) * video_delta
+                timestep_video = latents_video.new_full((batch_size,), current_sigma)
+                video_pre = self.video_expert.pre_dit(
+                    x=latents_video,
+                    timestep=timestep_video,
+                    context=text_hidden,
+                    context_mask=text_mask,
+                    ref_image_hidden_states=ref_tokens,
+                    target_img_ids=target_img_ids,
+                    ref_img_ids=ref_img_ids,
+                )
+                video_attention_mask = self._build_mot_attention_mask_flux2(
+                    batch_size=batch_size,
+                    txt_len=int(video_pre["txt_len"]),
+                    target_len=int(video_pre["target_len"]),
+                    cond_len=int(video_pre["cond_len"]),
+                    action_len=0,
+                    device=latents_video.device,
+                    text_attention_mask=video_pre["text_mask"],
+                )
+                video_tokens_out = self._forward_flux2_video_only(video_pre, video_attention_mask)
+                pred_video = self.video_expert.post_dit(video_tokens_out, video_pre)
+                latents_video = self.infer_video_scheduler.step(
+                    pred_video,
+                    latents_video.new_tensor(video_delta),
+                    latents_video,
+                )
+
+        condition_timestep = latents_video.new_full((batch_size,), condition_sigma)
+        video_pre = self.video_expert.pre_dit(
+            x=latents_video,
+            timestep=condition_timestep,
+            context=text_hidden,
+            context_mask=text_mask,
+            ref_image_hidden_states=ref_tokens,
+            target_img_ids=target_img_ids,
+            ref_img_ids=ref_img_ids,
+        )
+        prefix_attention_mask = self._build_mot_attention_mask_flux2(
+            batch_size=batch_size,
+            txt_len=int(video_pre["txt_len"]),
+            target_len=int(video_pre["target_len"]),
+            cond_len=int(video_pre["cond_len"]),
+            action_len=0,
+            device=latents_action.device,
+            text_attention_mask=video_pre["text_mask"],
+        )
+        video_kv_cache = self.mot.prefill_flux2_video_cache(
+            video_tokens=video_pre["tokens"],
+            video_freqs=video_pre["freqs"],
+            video_t_mod=video_pre["t_mod"],
+            attention_mask=prefix_attention_mask,
+        )
+        full_attention_mask = self._build_mot_attention_mask_flux2(
+            batch_size=batch_size,
+            txt_len=int(video_pre["txt_len"]),
+            target_len=int(video_pre["target_len"]),
+            cond_len=int(video_pre["cond_len"]),
+            action_len=int(latents_action.shape[1]),
+            device=latents_action.device,
+            text_attention_mask=video_pre["text_mask"],
+            action_can_attend_target=True,
+        )
+        prefix_len = int(video_pre["txt_len"]) + int(video_pre["cond_len"]) + int(video_pre["target_len"])
+        future_start = int(video_pre["txt_len"]) + int(video_pre["cond_len"])
+        self._configure_action_attention_capture(
+            condition_slice=(future_start, prefix_len),
+            condition_grid=(int(height) // 16, int(width) // 16),
+            prefix_len=prefix_len,
+            action_len=int(latents_action.shape[1]),
+            metadata={
+                "stack": str(self.stack),
+                "source": "flux2_noisy_future_infer_action",
+                "condition": "partial_denoised_future_tokens",
+                "image_condition_sigma": condition_sigma,
+                "video_denoise_steps": num_video_steps,
+                "txt_len": int(video_pre["txt_len"]),
+                "ref_len": int(video_pre["cond_len"]),
+                "future_len": int(video_pre["target_len"]),
+                "input_size": [int(height), int(width)],
+            },
+        )
+
+        infer_timesteps_action, infer_deltas_action = self.infer_action_scheduler.build_inference_schedule(
+            num_inference_steps=num_inference_steps,
+            device=self.device,
+            dtype=latents_action.dtype,
+            shift_override=sigma_shift,
+        )
+        for action_step_idx, (step_t_action, step_delta_action) in enumerate(
+            zip(infer_timesteps_action, infer_deltas_action)
+        ):
+            self._start_action_attention_capture_step(action_step_idx)
+            timestep_action = step_t_action.expand(batch_size).to(
+                dtype=latents_action.dtype, device=self.device
+            )
+            action_pre = self.action_expert.pre_dit(
+                action_tokens=latents_action,
+                timestep=self._scheduler_timestep_to_unit(
+                    timestep_action, self.infer_action_scheduler
+                ),
+                image_timestep=condition_timestep,
+            )
+            action_tokens = self.mot.forward_action_with_video_cache(
+                action_tokens=action_pre["tokens"],
+                action_freqs=None,
+                action_t_mod=action_pre["t_mod"],
+                action_context_payload={"ids": action_pre["ids"]},
+                video_kv_cache=video_kv_cache,
+                attention_mask=full_attention_mask,
+                video_seq_len=prefix_len,
+            )
+            pred_action = self.action_expert.post_dit(action_tokens, action_pre)
+            latents_action = self.infer_action_scheduler.step(
+                pred_action, step_delta_action, latents_action
+            )
 
         return {"action": latents_action[0].detach().to(device="cpu", dtype=torch.float32)}
 

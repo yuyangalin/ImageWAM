@@ -325,6 +325,9 @@ def create_imagewam_flux2_klein(
     mot_force_flash_attention: bool = False,
     pack_proprio_after_text: bool = True,
     flux2_lora_config=None,
+    flux2_action_condition_on_noisy_future: bool = False,
+    flux2_action_condition_sigma: float = 0.6,
+    flux2_action_video_denoise_steps: int = 1,
     model_dtype: torch.dtype = torch.bfloat16,
     device: str = "cuda",
 ):
@@ -389,6 +392,9 @@ def create_imagewam_flux2_klein(
         mot_force_flash_attention=bool(mot_force_flash_attention),
         pack_proprio_after_text=bool(pack_proprio_after_text),
         flux2_lora_config=flux2_lora_config,
+        flux2_action_condition_on_noisy_future=bool(flux2_action_condition_on_noisy_future),
+        flux2_action_condition_sigma=float(flux2_action_condition_sigma),
+        flux2_action_video_denoise_steps=int(flux2_action_video_denoise_steps),
     )
 
 
