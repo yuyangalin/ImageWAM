@@ -14,6 +14,13 @@ mot_force_flash_attention: false
 pack_proprio_after_text: true
 action_dit_pretrained_path: null
 
+# Enable the experiment with `flux2_action_condition_on_noisy_future=true`
+# and `action_dit_config.image_timestep_conditioning=true`.
+# Defaults preserve existing FLUX.2 ImageWAM training/inference behavior.
+flux2_action_condition_on_noisy_future: false
+flux2_action_condition_sigma: 0.6
+flux2_action_video_denoise_steps: 1
+
 flux2_lora_config:
   enabled: false
   rank: 16

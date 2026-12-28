@@ -159,6 +159,7 @@ class ActionDiTFlux2(nn.Module):
         mlp_ratio: float = 4.0,
         max_action_horizon: int = 64,
         use_gradient_checkpointing: bool = False,
+        image_timestep_conditioning: bool = False,
     ) -> None:
         super().__init__()
         ensure_flux2_importable()
@@ -174,9 +175,18 @@ class ActionDiTFlux2(nn.Module):
         self.single_layers = int(num_layers_single)
         self.max_action_horizon = int(max_action_horizon)
         self.use_gradient_checkpointing = bool(use_gradient_checkpointing)
+        self.image_timestep_conditioning = bool(image_timestep_conditioning)
 
         self.action_encoder = nn.Linear(self.action_dim, self.hidden_dim)
         self.time_in = MLPEmbedder(in_dim=256, hidden_dim=self.hidden_dim, disable_bias=True)
+        if self.image_timestep_conditioning:
+            # A zero-initialized residual keeps existing ActionDiT checkpoints
+            # behaviorally unchanged at initialization while allowing a new run
+            # to learn an independent image-noise modulation.
+            self.image_timestep_projection = nn.Linear(self.hidden_dim, self.hidden_dim, bias=False)
+            nn.init.zeros_(self.image_timestep_projection.weight)
+        else:
+            self.image_timestep_projection = None
         self.double_stream_modulation_img = Modulation(self.hidden_dim, double=True, disable_bias=True)
         self.single_stream_modulation = Modulation(self.hidden_dim, double=False, disable_bias=True)
         self.double_blocks = nn.ModuleList(
@@ -252,6 +262,7 @@ class ActionDiTFlux2(nn.Module):
         timestep: torch.Tensor,
         context: torch.Tensor | None = None,
         context_mask: torch.Tensor | None = None,
+        image_timestep: torch.Tensor | None = None,
     ) -> Dict[str, Any]:
         del context, context_mask
         if action_tokens.ndim != 3:
@@ -272,6 +283,26 @@ class ActionDiTFlux2(nn.Module):
 
         tokens = self.action_encoder(action_tokens)
         vec = self.time_in(timestep_embedding(timestep, 256)).to(dtype=tokens.dtype)
+        if self.image_timestep_conditioning:
+            if image_timestep is None:
+                raise ValueError(
+                    "`image_timestep` is required when `image_timestep_conditioning=True`."
+                )
+            if image_timestep.ndim != 1:
+                raise ValueError(
+                    f"`image_timestep` must be [B], got {tuple(image_timestep.shape)}"
+                )
+            if image_timestep.shape[0] == 1 and batch_size > 1:
+                image_timestep = image_timestep.expand(batch_size)
+            if image_timestep.shape[0] != batch_size:
+                raise ValueError(
+                    "`image_timestep` length must match batch size "
+                    f"{batch_size}, got {image_timestep.shape[0]}"
+                )
+            image_vec = self.time_in(
+                timestep_embedding(image_timestep.to(device=tokens.device, dtype=timestep.dtype), 256)
+            ).to(dtype=tokens.dtype)
+            vec = vec + self.image_timestep_projection(image_vec)
         double_mod_img = self.double_stream_modulation_img(vec)
         single_mod, _ = self.single_stream_modulation(vec)
         ids = self.build_action_ids(batch_size, seq_len, device=tokens.device, dtype=tokens.dtype)
